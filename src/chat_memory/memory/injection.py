@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from ..schema.memory import Memory, MemoryType
+from ..schema.memory import Memory, MemoryTier, MemoryType
 from ..schema.session import ChatMessage
 from .compression import count_tokens
 
@@ -36,32 +36,63 @@ def _memory_one_liner(memory: Memory) -> str:
     return f"{memory.content}" + (f"  ({'; '.join(extras)})" if extras else "")
 
 
+def _episodic_line(memory: Memory) -> str:
+    """An episodic memory rendered WITH its date, so the LLM treats it as time-bound, not current."""
+    when = memory.event_time or memory.created_at
+    date_str = when.date().isoformat() if when else "undated"
+    return f"({date_str}) {_memory_one_liner(memory)}"
+
+
 def format_memory_block(
     recalled: list[Memory], max_tokens: int = DEFAULT_INJECTION_MAX_TOKENS
 ) -> str:
-    """Group memories by type into a bounded ``<memory>`` block. Empty string if nothing."""
+    """Render recalled memories into a bounded ``<memory>`` block.
+
+    Long-term memories are grouped by type. Episodic memories go under a separate
+    ``## Recent Context`` section, each prefixed with its date so the model sees WHEN they
+    happened (and won't treat stale events as current).
+    """
     if not recalled:
         return ""
 
-    by_type: dict[MemoryType, list[Memory]] = {}
+    long_term_by_type: dict[MemoryType, list[Memory]] = {}
+    episodic: list[Memory] = []
     for m in recalled:
         # Skip restricted memories defensively (they should never have been recalled).
         if m.sensitivity.value == "restricted":
             continue
-        by_type.setdefault(m.type, []).append(m)
+        if m.tier == MemoryTier.EPISODIC:
+            episodic.append(m)
+        else:
+            long_term_by_type.setdefault(m.type, []).append(m)
 
     lines: list[str] = ["<memory>"]
+
+    def _push(line: str) -> bool:
+        """Append a line unless it would exceed the token budget. Returns False when truncated."""
+        if count_tokens("\n".join(lines + [line])) > max_tokens:
+            lines.append("- …(more memories omitted)")
+            return False
+        lines.append(line)
+        return True
+
     for mtype in (MemoryType.USER_PROFILE, MemoryType.PREFERENCE, MemoryType.PROJECT, MemoryType.WORKFLOW):
-        items = by_type.get(mtype)
+        items = long_term_by_type.get(mtype)
         if not items:
             continue
-        lines.append(_TYPE_LABELS[mtype][1])
+        if not _push(_TYPE_LABELS[mtype][1]):
+            return "\n".join(lines)
         for m in items:
-            candidate = lines + [f"- {_memory_one_liner(m)}"]
-            if count_tokens("\n".join(candidate)) > max_tokens:
-                lines.append("- …(more memories omitted)")
+            if not _push(f"- {_memory_one_liner(m)}"):
                 return "\n".join(lines)
-            lines = candidate
+
+    if episodic:
+        if not _push("## Recent Context (time-bound; check the date — may be stale)"):
+            return "\n".join(lines)
+        for m in episodic:
+            if not _push(f"- {_episodic_line(m)}"):
+                return "\n".join(lines)
+
     lines.append("</memory>")
     return "\n".join(lines)
 

@@ -6,6 +6,7 @@ multi-type memory across sessions. On every turn it (1) **recalls** relevant lon
 memories worth keeping from the latest exchange.
 
 See **[`CLAUDE.md`](./CLAUDE.md)** for the full architecture, schema, and design rationale.
+Building a chat app on top of this service? See **[`INTEGRATION.md`](./INTEGRATION.md)** — the HTTP integration guide (endpoints, data model, code examples, security notes).
 
 ## Architecture (one-line)
 
@@ -33,26 +34,60 @@ user msg → recall (semantic + keyword → score → filter → rerank → mayb
 > executed **only on the server**. Do **not** `pip install` / `pytest` / `uvicorn` / `alembic`
 > locally — keep the Mac dependency-free. Validate by reading; run on the server.
 
-### On the server
+### On the server (conda)
+
+The server uses **conda**. Create a dedicated, isolated env for this project (keep `base` clean).
+The project needs **Python ≥ 3.10** — your base 3.10.18 works, but **3.11 is recommended** for the
+langchain/langgraph stack.
 
 ```bash
-# 1. Install
+# 1. Create + activate a dedicated conda env (recommended: python 3.11)
+conda create -n chat-memory python=3.11 -y
+conda activate chat-memory
+
+# 2. Install this project (editable, with dev/test tooling)
+cd /opt/chat-memory
 pip install -e ".[dev]"
 # (optional, only if using in-process embedding/rerank fallbacks)
-pip install -e ".[local]"
+# pip install -e ".[local]"
 
-# 2. Configure
+# 3. Verify (no services needed for import)
+python -c "import chat_memory, langgraph, sqlalchemy, pgvector, fastapi; print('ok')"
+pip check
+
+# 4. Configure
 cp .env.example .env          # fill in endpoints (vLLM, Postgres, embeddings, reranker, Langfuse)
 
-# 3. Database (Postgres + pgvector must be reachable)
-psql "$DATABASE_URL" -f sql/schema.sql      # or use Alembic (below)
+# 5. Database (Postgres + pgvector must be reachable)
+#    NOTE: psql does not understand "+asyncpg" — use a plain postgresql:// URL
+psql "postgresql://chat_memory:@localhost:5432/chat_memory" -f sql/schema.sql   # or Alembic (below)
 
-# 4. Run tests (uses fakes — no live services required)
+# 6. Run tests (uses fakes — no live services required)
 pytest
 
-# 5. Start the API
+# 7. Start the API (run from the project root so .env is found)
 uvicorn chat_memory.api.main:app --host 0.0.0.0 --port 8000
 ```
+
+> Reproducibility: once it works, `pip freeze > requirements.lock.txt`; restore with `pip install -r requirements.lock.txt`.
+> Production: run under systemd using the env's absolute path, e.g.
+> `ExecStart=/home/you/miniconda3/envs/chat-memory/bin/uvicorn chat_memory.api.main:app --host 0.0.0.0 --port 8000 --workers 4`.
+
+### Quick start with Docker (alternative)
+
+Spin up the app **and** a Postgres+pgvector DB together with one command. vLLM / embeddings /
+reranker stay external — point the app at them via `.env`.
+
+```bash
+cp .env.example .env          # set LLM_BASE_URL / EMBEDDING_* / RERANK_* to your external services
+docker compose up --build     # app on :8000; db auto-runs sql/schema.sql on first init
+curl localhost:8000/health
+```
+
+- DB image: `pgvector/pgvector:pg16` (includes `vector` + `pg_trgm`); `sql/schema.sql` is mounted
+  into `docker-entrypoint-initdb.d/`, so the schema is created on the **first** start only.
+- The compose `environment` block overrides `DATABASE_URL` to point at the `db` service, so it
+  takes precedence over whatever is in `.env`. `.env` itself is **not** baked into the image.
 
 ### Migrations (Alembic)
 

@@ -40,6 +40,11 @@ class MemoryStatus(str, Enum):
     ARCHIVED = "archived"
 
 
+class MemoryTier(str, Enum):
+    LONG_TERM = "long_term"  # durable, time-independent fact (supersede on change)
+    EPISODIC = "episodic"  # time-bound event / temporary state (decays, has expires_at)
+
+
 class Memory(BaseModel):
     """A single long-term memory object."""
 
@@ -51,6 +56,7 @@ class Memory(BaseModel):
 
     # classification
     type: MemoryType
+    tier: MemoryTier = MemoryTier.LONG_TERM
     category: Optional[str] = None
     content: str  # canonical, self-contained statement, e.g. "User prefers Python 3.12"
     structured_data: dict[str, Any] = Field(default_factory=dict)  # per-type fields (see below)
@@ -79,7 +85,8 @@ class Memory(BaseModel):
 
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
-    expires_at: Optional[datetime] = None  # optional TTL; some memories decay
+    event_time: Optional[datetime] = None  # when an episodic event happened (recall recency anchor)
+    expires_at: Optional[datetime] = None  # optional TTL; episodic memories decay
 
     # NOTE: content_vector is DB-only and never materialized on this model.
 
@@ -103,6 +110,7 @@ class MemoryCandidate(BaseModel):
 
     should_save: bool
     type: MemoryType
+    tier: MemoryTier = MemoryTier.LONG_TERM
     category: Optional[str] = None
     content: str
     structured_data: dict[str, Any] = Field(default_factory=dict)
@@ -116,3 +124,4 @@ class MemoryCandidate(BaseModel):
     # Extraction-time-only judgments (not persisted as columns; feed the worth-saving gate).
     specificity: float = Field(default=0.5, ge=0.0, le=1.0)  # concrete vs vague
     factuality: float = Field(default=0.5, ge=0.0, le=1.0)  # stated fact vs speculation
+    event_time: Optional[datetime] = None  # ISO timestamp for episodic facts (else null)

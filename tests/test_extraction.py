@@ -10,7 +10,7 @@ from chat_memory.memory.extraction import (
     parse_candidates,
     should_save,
 )
-from chat_memory.schema.memory import MemoryCandidate, MemorySource, SensitivityLevel
+from chat_memory.schema.memory import MemoryCandidate, MemorySource, MemoryTier, SensitivityLevel
 from chat_memory.schema.session import ChatMessage
 
 CAND_USER_EXPLICIT = """[
@@ -34,6 +34,14 @@ CAND_LOW_SCORE = """[
    "source": "auto_extracted", "sensitivity": "non_sensitive",
    "importance": 0.1, "confidence": 0.2, "stability": 0.1, "reuse_value": 0.1,
    "specificity": 0.2, "factuality": 0.3}
+]"""
+
+CAND_EPISODIC = """[
+  {"should_save": true, "tier": "episodic", "type": "user_profile", "category": "meal",
+   "content": "User ate ice cream today", "keywords": ["ice cream", "ate", "today"],
+   "source": "auto_extracted", "sensitivity": "non_sensitive",
+   "importance": 0.6, "confidence": 0.9, "stability": 0.1, "reuse_value": 0.5,
+   "specificity": 0.8, "factuality": 1.0, "event_time": "2026-07-20T00:00:00Z"}
 ]"""
 
 
@@ -67,6 +75,18 @@ async def test_low_score_auto_extracted_is_dropped(fake_embedder, fake_memory_st
     assert saved == []
 
 
+async def test_episodic_candidate_saved_with_ttl(fake_embedder, fake_memory_store):
+    # Low stability (0.1) would FAIL the long-term gate, but the episodic gate ignores
+    # stability: score = 0.40*0.6 + 0.30*0.5 + 0.20*0.8 + 0.10*1.0 = 0.65 >= 0.40 -> saved.
+    saved = await _extract(CAND_EPISODIC, fake_embedder, fake_memory_store)
+    assert len(saved) == 1
+    m = saved[0]
+    assert m.tier == MemoryTier.EPISODIC
+    assert m.event_time is not None
+    assert m.expires_at is not None and m.expires_at > m.event_time  # TTL = event_time + 3 days
+    assert m.id in fake_memory_store.memories
+
+
 def test_should_save_gate_rules():
     s = Settings()
 
@@ -95,6 +115,19 @@ def test_should_save_gate_rules():
         reuse_value=0.1, stability=0.1, specificity=0.1, factuality=0.1,
     )
     assert should_save(low, s) is False
+
+    # Episodic tier: lower bar, stability-agnostic. Low stability (0.0) is fine here.
+    ep_ok = MemoryCandidate(
+        should_save=True, tier=MemoryTier.EPISODIC, type="user_profile", content="x",
+        importance=0.6, reuse_value=0.5, stability=0.0, specificity=0.8, factuality=1.0,
+    )
+    assert should_save(ep_ok, s) is True  # 0.65 >= 0.40
+
+    ep_low = MemoryCandidate(
+        should_save=True, tier=MemoryTier.EPISODIC, type="user_profile", content="x",
+        importance=0.1, reuse_value=0.1, stability=0.0, specificity=0.1, factuality=0.1,
+    )
+    assert should_save(ep_low, s) is False  # 0.10 < 0.40
 
 
 def test_parse_candidates_handles_fences_and_prose():

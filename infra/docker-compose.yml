@@ -1,0 +1,22 @@
+# ~/infra/docker-compose.yml
+services:
+  pgvector-db:
+    image: pgvector/pgvector:pg16
+    container_name: pgvector-db
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: admin
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5433:5432"
+    networks:
+      - share-net  # 创建一个共享网络，方便其他容器连进来
+
+volumes:
+  pgdata:
+
+networks:
+  share-net:
+    name: global-shared-network
+    external: false

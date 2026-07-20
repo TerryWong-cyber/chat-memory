@@ -11,6 +11,7 @@
 - **Do NOT install dependencies or run the app locally.** Never run `pip install`, `uv sync`, `uv pip`, `pytest`, `alembic`, `uvicorn`, etc. on the Mac — those run on the server. Keep the local machine as dependency-free as possible.
 - **Implication for Claude Code sessions:** favor *static correctness* — careful type hints, correct import paths, thorough docstrings/comments, and self-review — because nothing can be smoke-tested on the Mac. Validate logic by reading, not by running. When a change needs verification, tell the user the exact command to run on the server instead of running it here.
 - **`pyproject.toml` is the single source of truth for dependencies.** The user installs them on the server.
+- **The server manages environments with conda.** Create a dedicated, isolated env for this project (see `README.md`); do not install into `base`. Use conda for the Python interpreter and `pip` for the project's packages.
 - **External services run on the server too:** vLLM (OpenAI-compatible LLM), Postgres+pgvector, the embedding server (BGE/Qwen), the reranker server (bge-reranker), and Langfuse. Their endpoints are configured via `.env` and remain `# TODO: wire up` until the user fills them in.
 
 ---
@@ -38,7 +39,7 @@ It is **not** a chatbot UI itself. It exposes a Python library (imported into an
 
 ## 2. Tech Stack & Versions
 
-Target Python **3.11+**.
+Target Python **3.10+** (3.11 recommended for the langchain/langgraph stack).
 
 | Layer | Package |
 |---|---|
@@ -213,6 +214,15 @@ class Memory(BaseModel):
 | Form | Raw recent messages + an LLM summary of older ones | Typed `Memory` objects |
 
 Short-term memory is **not** typed. It is the raw transcript (recent N messages) plus a rolling `summary` of everything older. Compression (§7) folds old messages into the summary so the window stays bounded.
+
+### 4.4 Episodic (medium-term) memory
+
+Long-term memory has two **tiers** (`Memory.tier`): `long_term` (durable, time-independent — the default) and `episodic` (time-bound events / temporary state, with `event_time` + `expires_at`). This bridges the gap between "permanent profile facts" and "single-session chatter" — e.g. "user ate ice cream today" survives across sessions for a few days, then auto-expires.
+
+- **Extraction**: the worth-saving gate branches by tier — episodic uses a lower, *stability-agnostic* threshold (`EPISODIC_SAVE_THRESHOLD`, default 0.40) and sets `event_time` + `expires_at` (= event_time + `EPISODIC_DEFAULT_TTL_DAYS`).
+- **Recall**: episodic memories weight `recency` heavily (0.30) on a short half-life (`EPISODIC_RECENCY_HALF_LIFE_DAYS`, default 7); `recency_score` anchors on `event_time`.
+- **Injection**: episodic memories render under a `## Recent Context` block, each prefixed with its date so the model treats them as time-bound, not current.
+- **Cleanup**: `scripts/expire.py` (cron/systemd) archives rows past `expires_at` via `MemoryAgent.expire_due()`.
 
 ---
 

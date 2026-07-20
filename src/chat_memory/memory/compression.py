@@ -48,9 +48,15 @@ class CompressionService:
         self.settings = settings
 
     def needs_compression(self, session: SessionState) -> bool:
+        # Use the actual window length (robust to sessions whose cached counters aren't synced,
+        # e.g. freshly constructed/loaded). Fall back to recomputing tokens when token_count is 0.
+        n_messages = len(session.messages)
+        token_count = session.token_count or sum(
+            message_tokens(m.content, m.tokens) for m in session.messages
+        )
         return (
-            session.token_count > self.settings.short_term_max_tokens
-            or session.message_count > self.settings.short_term_max_messages
+            token_count > self.settings.short_term_max_tokens
+            or n_messages > self.settings.short_term_max_messages
         )
 
     async def compress(self, session: SessionState) -> SessionState:

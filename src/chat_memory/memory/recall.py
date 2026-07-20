@@ -15,7 +15,7 @@ from typing import Optional
 
 from ..config import Settings, settings as default_settings
 from ..llm.interfaces import Embedder, LLM, Reranker
-from ..schema.memory import Memory
+from ..schema.memory import Memory, MemoryTier
 from ..storage.interfaces import MemoryStore
 from .prompts.extraction import REFORMULATION_SYSTEM
 
@@ -30,7 +30,7 @@ def clamp(x: float, lo: float = 0.0, hi: float = 1.0) -> float:
 
 def recency_score(memory: Memory, now: datetime, half_life_days: int) -> float:
     """Exponential time decay in [0, 1]: ``exp(-age_days / half_life)``."""
-    ref = memory.updated_at or memory.created_at
+    ref = memory.event_time or memory.updated_at or memory.created_at
     if ref is None:
         return 0.0
     if ref.tzinfo is None:  # treat naive timestamps as UTC
@@ -70,6 +70,20 @@ class RecallService:
             recency=s.score_weight_recency,
             importance=s.score_weight_importance,
         )
+
+    def _weights_and_halflife(self, memory: Memory, profile_weights: Weights) -> tuple[Weights, int]:
+        """Per-memory weights + recency half-life, by tier.
+
+        Episodic memories weight recency heavily (0.30) and decay on a short half-life
+        (episodic_recency_half_life_days). Long-term memories use the profile weights and the
+        long half-life.
+        """
+        if memory.tier == MemoryTier.EPISODIC:
+            return (
+                Weights(semantic=0.45, keyword=0.15, recency=0.30, importance=0.10),
+                self.settings.episodic_recency_half_life_days,
+            )
+        return profile_weights, self.settings.recency_half_life_days
 
     async def recall(
         self,
@@ -164,13 +178,14 @@ class RecallService:
             memory = entry[0]
             sem_sim = sem_by_id[mid][1] if mid in sem_by_id else 0.0
             kw_match = kw_by_id[mid][1] if mid in kw_by_id else 0.0
-            rec = recency_score(memory, now, s.recency_half_life_days)
+            mw, half_life = self._weights_and_halflife(memory, w)
+            rec = recency_score(memory, now, half_life)
             imp = clamp(memory.importance)
             score = (
-                w.semantic * sem_sim
-                + w.keyword * kw_match
-                + w.recency * rec
-                + w.importance * imp
+                mw.semantic * sem_sim
+                + mw.keyword * kw_match
+                + mw.recency * rec
+                + mw.importance * imp
             )
             scored.append((memory, score))
         scored.sort(key=lambda t: t[1], reverse=True)

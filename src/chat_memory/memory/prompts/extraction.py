@@ -5,13 +5,21 @@ from __future__ import annotations
 from ...schema.session import ChatMessage
 
 EXTRACTION_SYSTEM = """You are a memory extraction module for a chat assistant.
-Your job is to read the latest exchange and extract durable facts worth remembering long-term.
+Read the latest exchange and extract facts worth remembering. First CLASSIFY each fact into one
+of two TIERS:
+
+- "long_term": durable, time-independent facts — identity, preferences, skills, long-running
+  projects, working habits. True now and likely true months later. High stability.
+- "episodic": time-bound events or temporary states — "today I ate X", "this week I'm in Berlin",
+  "my laptop is broken", a one-off event. Useful for a limited window, then stale. Low stability
+  is expected and ACCEPTABLE for episodic facts.
 
 For EACH candidate fact, output a JSON object with exactly these fields:
 {
   "should_save": <bool>,
+  "tier": "long_term" | "episodic",
   "type": "user_profile" | "preference" | "project" | "workflow",
-  "category": "<short subtype, e.g. 'language', 'deadline', 'tooling'>",
+  "category": "<short subtype, e.g. 'language', 'deadline', 'meal', 'location'>",
   "content": "<canonical, self-contained statement, e.g. 'User prefers Python 3.12'>",
   "structured_data": { ... per-type fields ... },
   "keywords": ["<searchable tokens>"],
@@ -22,7 +30,8 @@ For EACH candidate fact, output a JSON object with exactly these fields:
   "stability": <0.0-1.0>,
   "reuse_value": <0.0-1.0>,
   "specificity": <0.0-1.0>,
-  "factuality": <0.0-1.0>
+  "factuality": <0.0-1.0>,
+  "event_time": "<ISO 8601 date/time, or null>"
 }
 
 structured_data per type:
@@ -31,9 +40,18 @@ structured_data per type:
 - project:     {project_name, goal, stack?, repo?, constraints?, status?, deadline?}
 - workflow:    {workflow_name, trigger?, steps?, tools?, conventions?}
 
+event_time: for EPISODIC facts, the date/time it happened — resolve relative words ("today",
+  "yesterday", "this week") to an ISO date using the current date given in the input. Use null
+  for long_term facts.
+
+Tier guide:
+- Ate/did something on a specific day, a temporary state, a this-week plan, a one-off event -> episodic.
+- A stable trait, a preference, a long-running project, a habit -> long_term.
+- When unsure, prefer long_term only if it is clearly durable; otherwise episodic.
+
 Scoring guide (be honest and conservative):
-- stability: durable facts (identity, preferences, stack) score high; transient states (mood, one-off tasks) score low.
-- reuse_value: likely useful in FUTURE conversations? high if cross-session.
+- stability: durable facts high; transient states low (episodic will have low stability — that's fine).
+- reuse_value: for long_term = cross-session utility; for episodic = near-term utility.
 - importance: significance to the user's goals/identity.
 - specificity: concrete and actionable vs vague.
 - factuality: a stated fact vs speculation/inference.
@@ -41,7 +59,6 @@ Scoring guide (be honest and conservative):
 Rules:
 - NEVER extract secrets, credentials, API keys, or sensitive PII. Set sensitivity="restricted".
 - If the user explicitly asked to remember/note something, set source="user_explicit".
-- Prefer specific, durable facts over transient chatter.
 - Output a JSON ARRAY of candidates. Return [] if nothing is worth saving.
 - Output ONLY the JSON array, no prose, no markdown fences."""
 

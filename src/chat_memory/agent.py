@@ -148,3 +148,14 @@ class MemoryAgent:
             ok = await store.archive(memory_id)
             await db.commit()
             return ok
+
+    async def expire_due(self) -> int:
+        """Archive active memories whose ``expires_at`` has passed (mainly episodic TTL).
+
+        Run periodically via ``scripts/expire.py`` (cron / systemd timer).
+        """
+        async with AsyncSessionLocal() as db:
+            store = SqlAlchemyMemoryStore(db)
+            n = await store.expire_due()
+            await db.commit()
+            return n

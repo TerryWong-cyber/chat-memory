@@ -205,6 +205,7 @@ def _memory_to_model(memory: Memory, content_vector: list[float] | None) -> Memo
         user_id=memory.user_id,
         session_id=memory.session_id,
         type=memory.type.value,
+        tier=memory.tier.value,
         category=memory.category,
         content=memory.content,
         content_vector=content_vector,
@@ -221,5 +222,6 @@ def _memory_to_model(memory: Memory, content_vector: list[float] | None) -> Memo
         supersedes=uuid.UUID(memory.supersedes) if memory.supersedes else None,
         access_count=memory.access_count,
         last_accessed_at=memory.last_accessed_at,
+        event_time=memory.event_time,
         expires_at=memory.expires_at,
     )

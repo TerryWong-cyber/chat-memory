@@ -78,6 +78,11 @@ class Settings(BaseSettings):
     save_threshold: float = 0.55
     dedup_threshold: float = 0.90
 
+    # ── Episodic (medium-term) memory ──
+    episodic_save_threshold: float = 0.40  # lower bar; episodic facts auto-expire anyway
+    episodic_recency_half_life_days: int = 7  # shorter decay than long-term (recency_half_life_days)
+    episodic_default_ttl_days: int = 3  # default expires_at window when event_time has no explicit end
+
     @field_validator("embedding_dim")
     @classmethod
     def _positive_dim(cls, v: int) -> int:

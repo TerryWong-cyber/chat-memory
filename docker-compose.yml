@@ -1,0 +1,16 @@
+# ~/chat_memory/docker-compose.yml
+services:
+  app:
+    build: .
+    environment:
+      # 直接连接到宿主机暴露的端口，或者加入 global-shared-network 通过容器名连接
+      DATABASE_URL: postgresql+asyncpg://admin:admin@pgvector-db:5432/chat_memory_prod
+    ports:
+      - "8000:8000"
+    networks:
+      - share-net
+
+networks:
+  share-net:
+    name: global-shared-network
+    external: true  # 声明这是外部已经存在的网络

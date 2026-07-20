@@ -20,7 +20,14 @@ from sqlalchemy.sql import func
 from pgvector.sqlalchemy import Vector
 
 from ..config import settings
-from ..schema.memory import Memory, MemorySource, MemoryStatus, MemoryType, SensitivityLevel
+from ..schema.memory import (
+    Memory,
+    MemorySource,
+    MemoryStatus,
+    MemoryTier,
+    MemoryType,
+    SensitivityLevel,
+)
 from .base import Base
 
 
@@ -32,6 +39,7 @@ class MemoryModel(Base):
     session_id: Mapped[Optional[str]] = mapped_column(Text)
 
     type: Mapped[str] = mapped_column(Text)
+    tier: Mapped[str] = mapped_column(Text, default=MemoryTier.LONG_TERM.value, index=True)
     category: Mapped[Optional[str]] = mapped_column(Text)
     content: Mapped[str] = mapped_column(Text)
     # ── EXTERNAL INTEGRATION: dim must match the embedding model + sql/schema.sql ──
@@ -62,6 +70,7 @@ class MemoryModel(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+    event_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     def to_schema(self) -> Memory:
@@ -71,6 +80,7 @@ class MemoryModel(Base):
             user_id=self.user_id,
             session_id=self.session_id,
             type=MemoryType(self.type),
+            tier=MemoryTier(self.tier),
             category=self.category,
             content=self.content,
             structured_data=self.structured_data or {},
@@ -88,5 +98,6 @@ class MemoryModel(Base):
             last_accessed_at=self.last_accessed_at,
             created_at=self.created_at,
             updated_at=self.updated_at,
+            event_time=self.event_time,
             expires_at=self.expires_at,
         )

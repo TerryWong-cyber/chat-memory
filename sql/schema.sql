@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS memories (
     -- classification
     type              TEXT NOT NULL
                       CHECK (type IN ('user_profile','preference','project','workflow')),
+    tier              TEXT NOT NULL DEFAULT 'long_term'
+                      CHECK (tier IN ('long_term','episodic')),
     category          TEXT,                                   -- fine-grained subtype
     content           TEXT NOT NULL,                          -- canonical, self-contained statement
     content_vector    vector(1024),                           -- ── DIM MUST EQUAL EMBEDDING_DIM (.env) and the model ──
@@ -46,23 +48,35 @@ CREATE TABLE IF NOT EXISTS memories (
 
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-    expires_at        TIMESTAMPTZ                              -- optional TTL; NULL = never expires
+    event_time        TIMESTAMPTZ,                             -- when an episodic event happened
+    expires_at        TIMESTAMPTZ                              -- optional TTL; episodic memories decay
 );
 
 -- Full-text column for keyword search: blends content (weight A) and keywords (weight B).
--- NOTE: 'simple' config is whitespace-tokenized. For Chinese, pre-tokenize with jieba in
--- Python and store tokens in `keywords` (already blended here), or install the `zhparser`
--- extension and switch the config. See CLAUDE.md §6.1 note.
-ALTER TABLE memories ADD COLUMN IF NOT EXISTS tsv tsvector
-    GENERATED ALWAYS AS (
-        setweight(to_tsvector('simple', coalesce(content, '')), 'A') ||
-        setweight(to_tsvector('simple', coalesce(array_to_string(keywords, ' '), '')), 'B')
-    ) STORED;
+-- NOTE: a GENERATED column can't hold this (to_tsvector-based exprs aren't IMMUTABLE), so we
+-- maintain `tsv` with a BEFORE INSERT/UPDATE trigger instead.
+-- 'simple' config is whitespace-tokenized; for Chinese, pre-tokenize with jieba in Python and
+-- store tokens in `keywords` (blended here), or install `zhparser`. See CLAUDE.md §6.1.
+ALTER TABLE memories ADD COLUMN IF NOT EXISTS tsv tsvector;
+
+CREATE OR REPLACE FUNCTION memories_tsv_trigger() RETURNS trigger AS $$
+BEGIN
+    NEW.tsv :=
+        setweight(to_tsvector('simple', coalesce(NEW.content, '')), 'A') ||
+        setweight(to_tsvector('simple', coalesce(array_to_string(NEW.keywords, ' '), '')), 'B');
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_memories_tsv ON memories;
+CREATE TRIGGER trg_memories_tsv BEFORE INSERT OR UPDATE ON memories
+    FOR EACH ROW EXECUTE FUNCTION memories_tsv_trigger();
 
 -- Indexes
 CREATE INDEX IF NOT EXISTS idx_mem_user        ON memories(user_id);
 CREATE INDEX IF NOT EXISTS idx_mem_user_type   ON memories(user_id, type);
 CREATE INDEX IF NOT EXISTS idx_mem_user_status ON memories(user_id, status);
+CREATE INDEX IF NOT EXISTS idx_mem_user_tier   ON memories(user_id, tier, status);
 CREATE INDEX IF NOT EXISTS idx_mem_vec         ON memories USING hnsw (content_vector vector_cosine_ops);
 CREATE INDEX IF NOT EXISTS idx_mem_tsv         ON memories USING gin(tsv);
 CREATE INDEX IF NOT EXISTS idx_mem_keywords    ON memories USING gin(keywords);

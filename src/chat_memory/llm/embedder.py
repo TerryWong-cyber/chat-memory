@@ -27,6 +27,7 @@ class OpenAICompatibleEmbedder:
             base_url=settings.embedding_base_url,
             api_key=settings.embedding_api_key,
             model=settings.embedding_model,
+            check_embedding_ctx_length=False
         )
         self.dim = settings.embedding_dim
 
