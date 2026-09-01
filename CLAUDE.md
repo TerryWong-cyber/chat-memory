@@ -260,9 +260,11 @@ For every candidate fact, the extractor LLM returns dimension scores plus a deci
 
 The extractor returns zero or more candidate `Memory` objects (typed, with `structured_data`, keywords, and dimension scores). Before upsert:
 
-- **Dedup / supersede**: embed each candidate, search existing active memories for the same `user_id`+`type` with cosine ≥ `dedup_threshold` (default 0.90). If a near-duplicate exists:
-  - If the new fact **extends/updates** it → create a new `Memory` with `version+1`, `supersedes=<old_id>`, and mark the old `status=SUPERSEDED`.
-  - If the new fact is **redundant** → drop (optionally bump the old one's `importance`/`access_count`).
+- **Dedup / supersede (retrieval + LLM judge)**: embed each candidate, RETRIEVE similar existing active memories (same `user_id`+`type`, cosine ≥ `dedup_candidate_threshold`, default 0.60), then an LLM CLASSIFIES the relationship vs each candidate (most-similar-first):
+  - **update** (same attribute, new value, e.g. dark→light theme) → `SUPERSEDE`: new `Memory` with `version+1`, `supersedes=<old_id>`, old marked `SUPERSEDED`.
+  - **redundant** (same info restated) → DROP the new, bump the old's `access_count`.
+  - **distinct** (different fact) → KEEP BOTH (store the new).
+  - Vector similarity alone can't separate "same fact, new value" from "related but different", so the LLM decides. `DEDUP_LLM_ENABLED=false` falls back to cosine-only supersede at `dedup_threshold`.
 - Respect `sensitivity` gating one final time.
 
 ### 5.4 Extraction prompt skeleton
@@ -374,7 +376,10 @@ CREATE INDEX idx_sessions_user ON sessions(user_id);
 
 > **Note on `vector(1024)`**: the dimension is hardcoded in DDL. It MUST equal the chosen embedding model's output dim (BGE-large-zh/en = 1024; BGE-base = 768; Qwen3-embedding = 1024/4096). Make this a single config value (`EMBEDDING_DIM`) and keep DDL + config in sync. **When you change the embedding model, you must re-embed all rows and change the column type.**
 
-> **Note on Chinese keyword search**: `to_tsvector('simple', ...)` treats text as space-separated tokens. For Chinese (no spaces), set up a tokenizer (e.g. `zhparser`) or pre-tokenize keywords with `jieba` in Python and store them in the `keywords` array (which the `tsv` already blends). Pre-tokenized `keywords` is the simpler path and works for mixed CN/EN.
+> **Note on Chinese keyword search**: handled in `chat_memory/text.py` (`tokenize`). Extraction
+> augments `keywords` with segmented content tokens, and recall segments the query — both use
+> **jieba** (`[zh]` extra) with a per-CJK-char fallback, so `tsv`/`plainto_tsquery('simple', …)`
+> match per Chinese word. Extraction also **preserves the user's language** (Chinese stays Chinese).
 
 ### 6.2 Store interfaces (`storage/memory_store.py`)
 

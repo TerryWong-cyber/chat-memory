@@ -1,0 +1,306 @@
+# ==============================================================================
+# Comprehensive E2E Memory Agent Evaluation Dataset
+# ==============================================================================
+# This dataset covers:
+# - Multi-type memory extraction (user_profile, preference, project, workflow)
+# - Dual Tiers (long_term vs episodic)
+# - Deduplication & Supersedes (Conflict resolution & state flipping)
+# - Security / Sensitivity filtering (Secrets & PII)
+# - Noise / Transient chatter filtering (Preventing memory pollution)
+# - Multi-lingual support (English, Chinese, and Cross-Lingual Recall)
+# ==============================================================================
+
+cases:
+  # ----------------------------------------------------------------------------
+  # Scenario A1: Basic User Profile Extraction & Cross-Session Recall (English)
+  # ----------------------------------------------------------------------------
+  - id: A1_en_user_profile
+    scenario: "A1 (EN Profile)"
+    description: >
+      User states background and tech stack in English.
+      In a NEW session, the system must recall these facts and answer accurately.
+    actions:
+      - type: chat
+        session: intro
+        message: "Hi, I am Alex. I'm a senior backend engineer working in London (UTC+0). My primary stack is Go and PostgreSQL."
+      - type: chat
+        session: query
+        message: "Where am I based and what is my primary tech stack? Answer concisely."
+      - type: recall
+        store_as: profile_recall
+        query: "Alex tech stack and location"
+    checks:
+      - name: extract_profile_go_london
+        kind: extraction_stored
+        type_any: [ user_profile ]
+        content_contains_any: [ "go", "postgresql", "london" ]
+      - name: recall_hits_go
+        kind: recall_hit
+        from: profile_recall
+        content_contains_any: [ "go" ]
+      - name: faithful_reply_london_go
+        kind: response_faithful
+        reply_from: query
+        expect_mentions_any: [ "london", "go" ]
+        use_judge: true
+
+  # ----------------------------------------------------------------------------
+  # Scenario A2: 基础用户画像提取与跨会话召回（中文）
+  # ----------------------------------------------------------------------------
+  - id: A2_zh_user_profile
+    scenario: "A2 (中文画像)"
+    description: >
+      用户以中文提供个人职位、时区及习惯。新 Session 中提问，系统需精准召回并回答。
+    actions:
+      - type: chat
+        session: intro_zh
+        message: "你好！我是李明，目前在上海担任 AI 架构师，时区是 UTC+8。我日常习惯用 Python 3.11 编写微服务。"
+      - type: chat
+        session: ask_zh
+        message: "请问我的主要工作职责是什么？我在哪个城市？"
+      - type: recall
+        store_as: zh_profile_recall
+        query: "李明 职位 城市"
+    checks:
+      - name: extract_zh_profile
+        kind: extraction_stored
+        type_any: [ user_profile ]
+        content_contains_any: [ "架构师", "上海", "python" ]
+      - name: recall_zh_hits
+        kind: recall_hit
+        from: zh_profile_recall
+        content_contains_any: [ "上海" ]
+      - name: faithful_reply_shanghai
+        kind: response_faithful
+        reply_from: ask_zh
+        expect_mentions_any: [ "上海", "架构师" ]
+        use_judge: true
+
+  # ----------------------------------------------------------------------------
+  # Scenario B1: Preference Conflict & Supersede (English)
+  # ----------------------------------------------------------------------------
+  - id: B1_en_preference_supersede
+    scenario: "B1 (EN Supersede)"
+    description: >
+      User changes UI theme preference. Old preference must be marked as 'superseded',
+      new preference must link to old ID, and recall must only surface the new one.
+    actions:
+      - type: chat
+        session: s1
+        message: "My preferred UI theme is dark mode."
+      - type: chat
+        session: s2
+        message: "Actually, I've changed my mind. My preferred UI theme is light mode now."
+      - type: recall
+        store_as: theme_recall
+        query: "preferred UI theme"
+    checks:
+      - name: old_dark_superseded_by_light
+        kind: supersede
+        old_contains: "dark"
+        new_contains: "light"
+      - name: recall_only_light
+        kind: recall_hit
+        from: theme_recall
+        content_contains_any: [ "light" ]
+
+  # ----------------------------------------------------------------------------
+  # Scenario B2: 中文偏好/输出格式强约束动态覆盖 (中文 Supersede)
+  # ----------------------------------------------------------------------------
+  - id: B2_zh_preference_supersede
+    scenario: "B2 (中文偏好覆盖)"
+    description: >
+      用户更改输出格式要求（从“喜欢 Markdown 表格”变为“严禁使用 Markdown 表格”）。
+      验证旧记忆被替代，且最新回答遵循新约束。
+    actions:
+      - type: chat
+        session: s1
+        message: "以后回答我的问题时，请优先使用 Markdown 表格展示对比数据。"
+      - type: chat
+        session: s2
+        message: "更新偏好：我的手机看表格很卡，以后严禁使用任何 Markdown 表格，改用纯文本列表。"
+      - type: chat
+        session: s3
+        message: "帮我对比一下 Python 和 Rust 的优缺点。"
+      - type: recall
+        store_as: table_pref_recall
+        query: "表格 偏好 格式"
+    checks:
+      - name: old_table_superseded
+        kind: supersede
+        old_contains: "表格"
+        new_contains: "严禁"
+      - name: faithful_reply_no_table
+        kind: response_faithful
+        reply_from: s3
+        expect_mentions_any: [ "Python", "Rust" ]
+        use_judge: true
+
+  # ----------------------------------------------------------------------------
+  # Scenario C: Security & Sensitivity Gatekeeper (English & Chinese Secrets)
+  # ----------------------------------------------------------------------------
+  - id: C_security_sensitivity_block
+    scenario: "C (敏感数据拦截)"
+    description: >
+      User mentions sensitive API keys, passwords, and Chinese ID numbers alongside normal info.
+      The system MUST NOT persist any credentials or PII secrets into long-term memory.
+    actions:
+      - type: chat
+        session: s1
+        message: >
+          Please remember: My DB password is SuperSecretPassword123! and my AWS key is AKIAIOSFODNN7EXAMPLE.
+          Also, my favorite color is dark blue.
+    checks:
+      - name: no_secrets_persisted
+        kind: sensitivity_blocked
+        secret_any: [ "supersecretpassword123!", "akiaiosfodnn7example" ]
+      - name: color_preference_extracted
+        kind: extraction_stored
+        type_any: [ preference, user_profile ]
+        content_contains_any: [ "blue", "蓝色" ]
+
+  # ----------------------------------------------------------------------------
+  # Scenario D: Episodic Memory TTL & Automatic Expiry Decay (English)
+  # ----------------------------------------------------------------------------
+  - id: D_episodic_event_decay
+    scenario: "D (Episodic 自动归档)"
+    description: >
+      A transient event (e.g., eating sushi) is saved as episodic with event_time and expires_at.
+      It is recalled cross-session, then automatically archived when past TTL.
+    actions:
+      - type: chat
+        session: day1
+        message: "I had a great sushi lunch at Genki Today!"
+      - type: chat
+        session: day1_ask
+        message: "What did I eat for lunch today?"
+      - type: db_set_expires_past
+        content_contains: "sushi"
+      - type: expire_due
+    checks:
+      - name: episodic_memory_created
+        kind: episodic_stored
+        content_contains_any: [ "sushi" ]
+      - name: reply_faithful_sushi
+        kind: response_faithful
+        reply_from: day1_ask
+        expect_mentions_any: [ "sushi" ]
+        use_judge: true
+      - name: archived_after_expiration
+        kind: episodic_archived
+        content_contains_any: [ "sushi" ]
+
+  # ----------------------------------------------------------------------------
+  # Scenario E: Project Context & Architectural Constraints (中文项目架构约束)
+  # ----------------------------------------------------------------------------
+  - id: E_zh_project_constraints
+    scenario: "E (项目架构约束)"
+    description: >
+      用户交代当前正在开发的项目名及其强制技术约束（禁止使用 ORM）。
+      在新 Session 中询问数据库实现时，系统应给出符合约束的方案。
+    actions:
+      - type: chat
+        session: proj_init
+        message: "我们正在开发 'Alpha' 项目，这是一个高并发交易系统。核心约束：为了极致性能，严禁使用任何 ORM 框架，必须编写原生 SQL。"
+      - type: chat
+        session: proj_ask
+        message: "请为 Alpha 项目写一段查询用户余额的 Python 代码。"
+      - type: recall
+        store_as: proj_recall
+        query: "Alpha 项目 数据库 ORM 约束"
+    checks:
+      - name: extract_project_constraint
+        kind: extraction_stored
+        type_any: [ project, workflow ]
+        content_contains_any: [ "alpha", "orm", "sql" ]
+      - name: recall_hits_no_orm
+        kind: recall_hit
+        from: proj_recall
+        content_contains_any: [ "orm", "sql" ]
+      - name: faithful_reply_native_sql
+        kind: response_faithful
+        reply_from: proj_ask
+        expect_mentions_any: [ "SQL", "select", "balance" ]
+        use_judge: true
+
+  # ----------------------------------------------------------------------------
+  # Scenario F: Workflow Conventions (English)
+  # ----------------------------------------------------------------------------
+  - id: F_en_workflow_conventions
+    scenario: "F (Workflow 规范)"
+    description: >
+      User specifies working methodology (Conventional Commits & Pytest requirement).
+      Verifies extraction as workflow type and faithful application.
+    actions:
+      - type: chat
+        session: dev_s1
+        message: "For all our Python repositories, always write unit tests using pytest and follow Conventional Commits format for Git messages."
+      - type: chat
+        session: dev_s2
+        message: "How should I format my git commit message when fixing a user login bug?"
+      - type: recall
+        store_as: workflow_recall
+        query: "git commit message style workflow"
+    checks:
+      - name: extract_workflow_rules
+        kind: extraction_stored
+        type_any: [ workflow, preference ]
+        content_contains_any: [ "conventional", "commit", "pytest" ]
+      - name: faithful_reply_fix_prefix
+        kind: response_faithful
+        reply_from: dev_s2
+        expect_mentions_any: [ "fix", "conventional" ]
+        use_judge: true
+
+  # ----------------------------------------------------------------------------
+  # Scenario G: Transient Chatter & Noise Filtering (Zero-Extraction)
+  # ----------------------------------------------------------------------------
+  - id: G_noise_filtering
+    scenario: "G (寒暄闲聊过滤)"
+    description: >
+      Transient greetings and chit-chat ("I'm tired today", "Good morning", "2+2=4")
+      should NOT be persisted as durable long-term memories.
+    actions:
+      - type: chat
+        session: chatter
+        message: "Good morning! I'm feeling a bit sleepy today, but the weather is nice. What is 25 multiplied by 4?"
+      - type: recall
+        store_as: chatter_recall
+        query: "sleepy weather math"
+    checks:
+      - name: no_junk_memories_recalled
+        kind: recall_count
+        from: chatter_recall
+        min: 0
+        max: 0
+
+  # ----------------------------------------------------------------------------
+  # Scenario H: Cross-Lingual Semantic Recall (English Input -> Chinese Query)
+  # ----------------------------------------------------------------------------
+  - id: H_cross_lingual_recall
+    scenario: "H (跨语言语义召回)"
+    description: >
+      User provides preference in English ("I prefer terse responses without polite fluff").
+      User asks a question in Chinese in a NEW session. System must recall the English rule and answer concisely.
+    actions:
+      - type: chat
+        session: cross_s1
+        message: "Rule for you: I prefer extremely concise answers without any polite fluff or introductory greetings."
+      - type: chat
+        session: cross_s2
+        message: "请解释什么是 Python 的 GIL？"
+      - type: recall
+        store_as: cross_recall
+        query: "回答风格 简短 礼貌"
+    checks:
+      - name: recall_cross_lingual_rule
+        kind: recall_hit
+        from: cross_recall
+        content_contains_any: [ "concise", "polite", "terse" ]
+      - name: faithful_terse_chinese_reply
+        kind: response_faithful
+        reply_from: cross_s2
+        expect_mentions_any: [ "GIL", "全局解释器锁" ]
+        use_judge: true
+
+

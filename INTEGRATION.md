@@ -54,6 +54,8 @@ curl http://<host>:8000/health
 - **Auto-extraction:** every `/chat` turn, the service judges whether anything is worth saving and
   persists it. `new_memory_ids` tells you what (if anything) got saved that turn.
 - **Sensitivity:** secrets / credentials / sensitive PII are **never stored**. You can rely on that.
+- **Multilingual:** content/keywords are stored in the user's own language (Chinese input stays
+  Chinese), and recall works across languages (embeddings + segmented keyword search).
 - **No streaming yet:** `POST /chat` returns the full reply once complete (see Latency).
 
 ---
@@ -252,8 +254,9 @@ browser → your backend (auth) → chat-memory  (user_id set from your session)
 - **Search:** `POST /memories/recall` → a memory search feature.
 
 ### Latency & UX
-A `/chat` turn performs **up to two LLM calls** (generate + extract) plus DB I/O — expect roughly
-**1–5 seconds**. Show a loading state. (Streaming is not available yet.)
+A `/chat` turn performs **up to three LLM calls** (generate + extract + an optional dedup judgment
+when a new fact resembles an existing one) plus DB I/O — expect roughly **1–6 seconds**. Show a
+loading state. (Streaming is not available yet — the reply arrives whole.)
 
 ### Error handling
 | Status | Meaning | What to do |
@@ -349,4 +352,3 @@ curl -X DELETE http://localhost:8000/memories/<id>
   sane; if recall feels too noisy/strict, ask the chat-memory maintainer to tune them.
 - **Versioning:** v0.1. Field additions are possible; breaking changes to documented endpoints
   will be called out.
-```

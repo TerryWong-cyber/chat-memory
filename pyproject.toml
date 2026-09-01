@@ -48,6 +48,15 @@ dev = [
     "pytest-asyncio>=0.23.0",
     "ruff>=0.4.0",
 ]
+# E2E eval framework: real MemoryAgent against live vLLM/pgvector/embeddings.
+eval = [
+    "pyyaml>=6.0",
+    "rich>=13.0",
+]
+# Chinese keyword search (jieba word segmentation). Without it, falls back to per-CJK-char.
+zh = [
+    "jieba>=0.42",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

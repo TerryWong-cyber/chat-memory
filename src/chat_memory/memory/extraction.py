@@ -16,6 +16,7 @@ from typing import Optional
 
 from ..config import Settings, settings as default_settings
 from ..llm.interfaces import Embedder, LLM
+from ..text import tokenize
 from ..schema.memory import (
     Memory,
     MemoryCandidate,
@@ -76,12 +77,15 @@ def candidate_to_memory(
     candidate: MemoryCandidate, user_id: str, session_id: Optional[str], settings: Settings
 ) -> Memory:
     """Build a Memory from a passing candidate. Episodic memories get event_time + expires_at."""
-    event_time = candidate.event_time if candidate.tier == MemoryTier.EPISODIC else None
+    event_time: Optional[datetime] = None
     expires_at: Optional[datetime] = None
     if candidate.tier == MemoryTier.EPISODIC:
+        # Anchor to the model-provided event_time, else now (covers "today" events when the
+        # model marks episodic but omits the timestamp).
         base = candidate.event_time or datetime.now(timezone.utc)
         if base.tzinfo is None:
             base = base.replace(tzinfo=timezone.utc)
+        event_time = base
         expires_at = base + timedelta(days=settings.episodic_default_ttl_days)
 
     return Memory(
@@ -93,7 +97,7 @@ def candidate_to_memory(
         category=candidate.category,
         content=candidate.content,
         structured_data=candidate.structured_data,
-        keywords=candidate.keywords,
+        keywords=_build_keywords(candidate.keywords, candidate.content),
         source=candidate.source,
         importance=candidate.importance,
         confidence=candidate.confidence,
@@ -107,8 +111,62 @@ def candidate_to_memory(
     )
 
 
+def _build_keywords(llm_keywords: list[str], content: str, cap: int = 25) -> list[str]:
+    """Merge LLM keywords with segmented content tokens (for keyword search).
+
+    Segmentation matters for Chinese (no whitespace): without it, FTS can't match. Dedup while
+    preserving order; cap to avoid unbounded growth.
+    """
+    merged: list[str] = []
+    seen: set[str] = set()
+    for tok in (*llm_keywords, *tokenize(content)):
+        if not tok or tok in seen:
+            continue
+        seen.add(tok)
+        merged.append(tok)
+        if len(merged) >= cap:
+            break
+    return merged
+
+
+def _extract_complete_objects(text: str) -> list[dict]:
+    """Salvage fully-written ``{...}`` objects from possibly-truncated JSON.
+
+    Used when the model hit ``max_tokens`` mid-array: scan with brace matching (string-aware)
+    and parse every object that closed before the cut. Incomplete trailing objects are dropped.
+    """
+    objs: list[dict] = []
+    depth = 0
+    start: Optional[int] = None
+    in_str = False
+    esc = False
+    for i, ch in enumerate(text):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0 and start is not None:
+                try:
+                    objs.append(json.loads(text[start : i + 1]))
+                except json.JSONDecodeError:
+                    pass
+                start = None
+    return objs
+
+
 def parse_candidates(raw: str) -> list[MemoryCandidate]:
-    """Robustly parse an LLM JSON array (tolerates fences / surrounding prose)."""
+    """Robustly parse an LLM JSON array (tolerates fences / prose / truncation)."""
     text = raw.strip()
     # Strip ```json ... ``` fences if present.
     fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.DOTALL)
@@ -122,8 +180,16 @@ def parse_candidates(raw: str) -> list[MemoryCandidate]:
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
-        logger.warning("Extraction output was not valid JSON: %.200s", text)
-        return []
+        # The model may have hit max_tokens mid-array. Salvage complete objects before the cut.
+        salvaged = _extract_complete_objects(text)
+        if salvaged:
+            logger.warning(
+                "Extraction JSON was truncated; salvaged %d complete candidate(s).", len(salvaged)
+            )
+            data = salvaged
+        else:
+            logger.warning("Extraction output was not valid JSON: %.200s", text)
+            return []
     if not isinstance(data, list):
         return []
     candidates: list[MemoryCandidate] = []
@@ -173,7 +239,7 @@ class ExtractionService:
             memory = candidate_to_memory(candidate, user_id, session_id, self.settings)
             try:
                 persisted = await persist_with_dedup(
-                    memory, self.store, self.embedder, self.settings.dedup_threshold
+                    memory, self.store, self.embedder, self.llm, self.settings
                 )
                 saved.append(persisted)
             except Exception as exc:  # one bad memory must not abort the whole turn

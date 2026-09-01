@@ -16,6 +16,7 @@ from sqlalchemy.sql import func, literal_column
 
 from ..models.memory import MemoryModel
 from ..schema.memory import Memory
+from ..text import tokenize
 
 # The generated full-text column is not mapped on the ORM; reference it as a literal.
 _TSV = literal_column("tsv")
@@ -91,7 +92,9 @@ class SqlAlchemyMemoryStore:
     async def _fts_search(
         self, user_id: str, query: str, top_k: int, types: Optional[list[str]]
     ) -> list[tuple[Memory, float]]:
-        tsq = func.plainto_tsquery("simple", query)
+        # Segment the query (Chinese has no spaces) so FTS can match per-word.
+        seg_query = " ".join(tokenize(query)) or query
+        tsq = func.plainto_tsquery("simple", seg_query)
         rank = func.ts_rank_cd(_TSV, tsq).label("rank")
         stmt = (
             select(MemoryModel, rank)

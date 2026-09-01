@@ -7,16 +7,22 @@ the user fills in real values on the server. See ``.env.example``.
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Always look for .env at the repo root (parents[2] of this file:
+# src/chat_memory/config.py -> src/chat_memory -> src -> repo root), so the service finds it
+# regardless of the cwd it's launched from. Real OS env vars still override file values.
+_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 
 class Settings(BaseSettings):
     """Central settings. Field names map to UPPER env vars case-insensitively."""
 
     model_config = SettingsConfigDict(
-        env_file=".env", env_file_encoding="utf-8", extra="ignore"
+        env_file=str(_ENV_FILE), env_file_encoding="utf-8", extra="ignore"
     )
 
     # ── PostgreSQL + pgvector ── EXTERNAL INTEGRATION (TODO: wire up) ──
@@ -32,7 +38,7 @@ class Settings(BaseSettings):
     llm_api_key: str = "EMPTY"
     llm_model: str = "Qwen2.5-7B-Instruct"
     llm_temperature: float = 0.3
-    llm_max_tokens: int = 2048
+    llm_max_tokens: int = 4096  # cap shared by chat + extraction JSON; raise if extraction truncates
     llm_request_timeout: int = 60
 
     # ── Embeddings ── EXTERNAL INTEGRATION (TODO: wire up) ──
@@ -76,10 +82,16 @@ class Settings(BaseSettings):
     # ── Extraction ──
     extraction_enabled: bool = True
     save_threshold: float = 0.55
-    dedup_threshold: float = 0.90
+
+    # ── Dedup / supersede: vector retrieval + LLM judge ──
+    dedup_enabled: bool = True
+    dedup_llm_enabled: bool = True  # LLM classifies update/redundant/distinct
+    dedup_candidate_threshold: float = 0.60  # cosine to become a judge candidate (wide net)
+    dedup_candidate_topk: int = 3  # max candidates judged per new memory
+    dedup_threshold: float = 0.90  # cosine-only fallback, used only when DEDUP_LLM_ENABLED=false
 
     # ── Episodic (medium-term) memory ──
-    episodic_save_threshold: float = 0.40  # lower bar; episodic facts auto-expire anyway
+    episodic_save_threshold: float = 0.35  # lower bar; episodic facts auto-expire anyway
     episodic_recency_half_life_days: int = 7  # shorter decay than long-term (recency_half_life_days)
     episodic_default_ttl_days: int = 3  # default expires_at window when event_time has no explicit end
 

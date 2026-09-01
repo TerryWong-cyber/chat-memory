@@ -14,6 +14,7 @@ from typing import Optional
 
 from chat_memory.schema.memory import Memory, MemoryStatus
 from chat_memory.schema.session import SessionState
+from chat_memory.text import tokenize
 
 
 class FakeLLM:
@@ -132,7 +133,7 @@ class FakeMemoryStore:
     async def search_keyword(
         self, user_id, query, top_k, types=None
     ) -> list[tuple[Memory, float]]:
-        tokens = set(re.findall(r"[a-z0-9]+", query.lower()))
+        tokens = set(tokenize(query))
         scored = []
         for m in self._active(user_id, types):
             text = (m.content + " " + " ".join(m.keywords)).lower()

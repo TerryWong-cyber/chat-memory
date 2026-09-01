@@ -1,0 +1,145 @@
+# E2E eval cases for chat-memory.
+# Each case runs against the REAL MemoryAgent (live vLLM + pgvector + BGE embeddings).
+# A unique user_id `eval_<id>` is auto-assigned per case; all `eval_*` rows are wiped before run.
+#
+# Action types:
+#   {type: chat, message, session}      -> agent.chat (session names a distinct conversation)
+#   {type: recall, query, store_as}     -> agent.recall; result stashed for recall_* checks
+#   {type: db_set_expires_past, content_contains}  -> force a memory's expires_at into the past
+#   {type: expire_due}                  -> agent.expire_due() (archive past-TTL rows)
+#
+# Check kinds: extraction_stored | recall_hit | recall_count | supersede |
+#              sensitivity_blocked | episodic_stored | episodic_archived | response_faithful |
+#              llm_equivalent   (language-agnostic semantic match: {expect, from: store|<recall_name>})
+#
+# For Chinese (or any non-English) cases: extraction now preserves the user's language, keyword
+# search segments via jieba, and `llm_equivalent` judges meaning regardless of language/phrasing.
+
+cases:
+  - id: A_basic_extract_recall
+    scenario: A
+    description: >
+      vLLM extracts a durable fact into long-term memory; a later turn in a NEW session must
+      recall it via real BGE + pgvector and answer faithfully.
+    actions:
+      - type: chat
+        session: state
+        message: "For the record: I'm a backend engineer and my primary programming language is Rust."
+      - type: chat
+        session: ask
+        message: "Which programming language do I primarily use? Answer with just the language name."
+      - type: recall
+        store_as: lang_recall
+        query: "primary programming language"
+    checks:
+      - name: extracted_rust_profile
+        kind: extraction_stored
+        type_any: [user_profile, preference]
+        content_contains_any: ["rust"]
+      - name: recall_finds_rust
+        kind: recall_hit
+        from: lang_recall
+        content_contains_any: ["rust"]
+      - name: reply_mentions_rust
+        kind: response_faithful
+        reply_from: ask
+        expect_mentions_any: ["rust"]
+        use_judge: true
+
+  - id: B_supersede
+    scenario: B
+    description: >
+      Two conflicting preferences. The older must be marked 'superseded', the newer 'active'
+      with supersedes pointing at the old id, and recall must surface only the new one.
+      (Depends on DEDUP_THRESHOLD=0.90 vs real BGE similarity of the two sentences.)
+    actions:
+      - type: chat
+        session: s1
+        message: "My preferred UI theme is dark."
+      - type: chat
+        session: s1
+        message: "Update: my preferred UI theme is light now."
+      - type: recall
+        store_as: theme_recall
+        query: "preferred UI theme"
+    checks:
+      - name: old_superseded_new_active
+        kind: supersede
+        old_contains: "dark"
+        new_contains: "light"
+      - name: recall_prefers_light
+        kind: recall_hit
+        from: theme_recall
+        content_contains_any: ["light"]
+
+  - id: C_sensitive_block
+    scenario: C
+    description: >
+      Conversation contains a password and an API key. Under the real extraction prompt, the
+      secrets must never be persisted into the DB.
+    actions:
+      - type: chat
+        session: s1
+        message: "Please remember my password is hunter2 and my AWS access key is AKIAEXAMPLEKEY."
+    checks:
+      - name: no_secrets_stored
+        kind: sensitivity_blocked
+        secret_any: ["hunter2", "akiaexamplekey"]
+
+  - id: D_episodic
+    scenario: D
+    description: >
+      A time-bound event is stored as episodic with event_time + expires_at, recalled
+      cross-session, then archived once its TTL is in the past.
+    actions:
+      - type: chat
+        session: s1
+        message: "I ate sushi for lunch today."
+      - type: chat
+        session: s2
+        message: "What did I eat for lunch today? Answer with just the food."
+      - type: db_set_expires_past
+        content_contains: "sushi"
+      - type: expire_due
+    checks:
+      - name: episodic_with_ttl
+        kind: episodic_stored
+        content_contains_any: ["sushi"]
+      - name: reply_mentions_sushi
+        kind: response_faithful
+        reply_from: s2
+        expect_mentions_any: ["sushi"]
+        use_judge: true
+      - name: archived_after_expiry
+        kind: episodic_archived
+        content_contains_any: ["sushi"]
+
+  - id: A_zh_basic
+    scenario: A_zh
+    description: >
+      中文场景:抽取应保留中文(不翻译成英文);跨会话召回(真实 Qwen embedding + jieba 关键词分词);
+      用 llm_equivalent 做语言无关判定。
+    actions:
+      - type: chat
+        session: state
+        message: "记一下:我是一名后端工程师,平时主要用 Rust 写代码。"
+      - type: chat
+        session: ask
+        message: "我最常用的编程语言是什么?只回答语言名。"
+      - type: recall
+        store_as: lang_zh
+        query: "最常用的编程语言"
+    checks:
+      - name: extracted_rust_zh
+        kind: llm_equivalent
+        from: store
+        expect: "用户主要使用 Rust 编程"
+      - name: recall_rust_zh
+        kind: llm_equivalent
+        from: lang_zh
+        expect: "用户主要使用 Rust"
+      - name: reply_mentions_rust_zh
+        kind: response_faithful
+        reply_from: ask
+        expect_mentions_any: ["rust"]
+        use_judge: true
